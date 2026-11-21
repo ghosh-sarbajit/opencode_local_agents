@@ -87,6 +87,15 @@ Each is a self-contained bash script: mode select, free-memory preflight
 20-minute readiness poll, `stop`/`status` via pidfile, `DRYRUN=1` prints the
 exact vLLM argv. State lives in `~/.local/state/{qwen38,qwen38-distill,gemma4}/`.
 
+A server started without the launcher (for example `vllm serve` run by hand or
+by an agent) has no pidfile. `stop` and `status` then fall back to your own
+`vllm serve` process listening on the launcher's `PORT`, and say that they
+found it that way. They signal the whole process group only when the server
+leads it (as `setsid` makes it); otherwise they stop the server and its engine
+child processes, so the shell it was started from is left alone. A non-vLLM
+process on the port is never touched, and `ss` shows only your own processes,
+so another user's server is never touched either.
+
 ```bash
 install -m 755 bin/start-qwen38 bin/start-qwen38-distill bin/start-gemma4 ~/.local/bin/
 ```

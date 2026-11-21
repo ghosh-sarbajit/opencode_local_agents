@@ -58,6 +58,26 @@ usage() { sed -n '2,20p' "$0"; exit 1; }
 
 alive() { [ -f "$PIDFILE" ] && kill -0 "$(cat "$PIDFILE")" 2>/dev/null; }
 
+# PID of our own vLLM server listening on $PORT. A server started without this
+# launcher (e.g. `vllm serve` run by hand or by an agent) has no pidfile, so
+# stop/status find it here. ss shows only our own processes' pids, and the
+# cmdline check keeps an unrelated process on the port from being signalled.
+port_pid() {
+  local pid
+  pid=$(ss -ltnpH "sport = :$PORT" 2>/dev/null | grep -o 'pid=[0-9]*' | head -1 | cut -d= -f2)
+  [ -n "$pid" ] || return 1
+  tr '\0' ' ' < "/proc/$pid/cmdline" 2>/dev/null | grep -Eq 'vllm( | .* )serve |vllm\.entrypoints' || return 1
+  echo "$pid"
+}
+
+# Server pid, from the pidfile or else from the port; prints "pid source".
+server_pid() {
+  if alive; then echo "$(cat "$PIDFILE") pidfile"
+  elif pid=$(port_pid); then echo "$pid port-$PORT"
+  else return 1
+  fi
+}
+
 healthy() {
   curl -sf -m 5 -H "Authorization: Bearer $API_KEY" "http://$HOST:$PORT/v1/models" >/dev/null 2>&1
 }
@@ -65,12 +85,22 @@ healthy() {
 cmd=${1:-}
 case "$cmd" in
   stop)
-    if alive; then
-      pid=$(cat "$PIDFILE")
-      kill -TERM -- "-$pid" 2>/dev/null || kill -TERM "$pid" 2>/dev/null || true
+    if found=$(server_pid); then
+      pid=${found%% *}; src=${found#* }
+      # The engine runs in child processes; note them before the parent goes.
+      kids=$(pgrep -P "$pid" | tr '\n' ' ')
+      # Signal the whole group only when the server leads it (setsid, as this
+      # launcher starts it). A hand-started server may share its shell's group.
+      if [ "$(ps -o pgid= -p "$pid" | tr -d ' ')" = "$pid" ]; then target="-$pid"; else target="$pid"; fi
+      kill -TERM -- "$target" 2>/dev/null || true
       for _ in $(seq 1 30); do kill -0 "$pid" 2>/dev/null || break; sleep 1; done
-      kill -KILL -- "-$pid" 2>/dev/null || true
-      echo "stopped (was pid $pid)"
+      kill -KILL -- "$target" 2>/dev/null || true
+      for k in $kids; do kill -KILL "$k" 2>/dev/null || true; done
+      if [ "$src" = pidfile ]; then
+        echo "stopped (was pid $pid)"
+      else
+        echo "stopped (was pid $pid, found on port $PORT: it had no pidfile, so it was not started by this launcher)"
+      fi
     else
       echo "no running server"
     fi
@@ -80,7 +110,12 @@ case "$cmd" in
   status)
     if healthy; then
       echo "healthy on http://$HOST:$PORT  model=$(curl -sf -H "Authorization: Bearer $API_KEY" "http://$HOST:$PORT/v1/models" | grep -o '"id": *"[^"]*"' | head -1 | cut -d'"' -f4)"
-      nvidia-smi --query-compute-apps=pid,used_memory --format=csv,noheader | grep -w "$(cat "$PIDFILE" 2>/dev/null || echo 0)" || true
+      if found=$(server_pid); then
+        pid=${found%% *}
+        [ "${found#* }" = pidfile ] || echo "pid $pid (found on port $PORT; no pidfile, so not started by this launcher; 'stop' still works)"
+        # GPU memory is held by the engine child processes, not the API server.
+        nvidia-smi --query-compute-apps=pid,used_memory --format=csv,noheader | grep -wE "$(echo "$pid" $(pgrep -P "$pid") | tr ' ' '|')" || true
+      fi
     elif alive; then
       echo "starting (pid $(cat "$PIDFILE")); see $LOGFILE"
     else
