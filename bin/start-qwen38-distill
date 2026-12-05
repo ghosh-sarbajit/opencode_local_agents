@@ -17,17 +17,23 @@
 set -euo pipefail
 
 # Paths: the first one that exists wins (AWS GPU server, then the anviksha
-# workstation). MODEL= and VLLM= override both.
+# workstation, then bharati). MODEL= and VLLM= override both.
 pick() { for p in "$@"; do [ -e "$p" ] && { echo "$p"; return; }; done; echo "$1"; }
 MODEL=${MODEL:-$(pick /opt/dlami/nvme/sarbajit/local_models/Qwen3.8-27B-Fable-Distill \
-                      /data/sarbajit/from_aws_server/local_models/Qwen3.8-27B-Fable-Distill)}
+                      /data/sarbajit/from_aws_server/local_models/Qwen3.8-27B-Fable-Distill \
+                      /home/sarbajit/local_models/Qwen3.8-27B-Fable-Distill)}
 VLLM=${VLLM:-$(pick /opt/dlami/nvme/sarbajit/miniconda3/bin/vllm \
-                    /data/sarbajit/envs/vllm030/bin/vllm)}
+                    /data/sarbajit/envs/vllm030/bin/vllm \
+                    /home/sarbajit/miniconda3/envs/vllm030/bin/vllm)}
 # flashinfer's JIT and torch.compile shell out to ninja; it lives next to vllm.
 export PATH="$(dirname "$VLLM"):$PATH"
 # If the env ships its own nvcc (anviksha: conda-forge cuda-nvcc 13.0, since
 # /usr/bin/nvcc is too old for flashinfer), make flashinfer's JIT use it.
 [ -x "$(dirname "$VLLM")/nvcc" ] && export CUDA_HOME="$(dirname "$(dirname "$VLLM")")"
+# Old driver (bharati: 535 / CUDA 12.2) under a CUDA 13 torch: if the env has
+# conda-forge cuda-compat installed, load its forward-compat libcuda first.
+_compat="$(dirname "$(dirname "$VLLM")")/cuda-compat"
+[ -e "$_compat/libcuda.so.1" ] && export LD_LIBRARY_PATH="$_compat${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
 HOST=127.0.0.1
 PORT=${PORT:-42071}
 # MAXLEN defaults per mode (set in the mode table below). Only the 16
