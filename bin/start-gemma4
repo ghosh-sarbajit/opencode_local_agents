@@ -9,24 +9,41 @@
 #                                 fit 74400 on one 80G card, so fp8 KV is
 #                                 mandatory - see the backend history below)
 #   start-gemma4 8             8-bit  (fp8)      GPU5, util 0.55
+#                                (needs fp8 hardware: H100/L40S, not A6000)
+#   start-gemma4 int8          Gemma-4-26B-A4B-it, int8 experts, GPU4, util 0.75,
+#                                16384 ctx, 8 seqs, thinking off, served as
+#                                gemma-4-26b-int8 (~28 GiB; the A6000 setup)
+#   start-gemma4 <mode> <gpu>  same, on that GPU (e.g. start-gemma4 int8 1)
 #   start-gemma4 stop          stop the running server
 #   start-gemma4 status        show state
 #
-# Env overrides: GPU=<n>  PORT=<n> (default 42070)  MAXLEN=<n> (default 16:90112 8:74400)
-#                MAXSEQ=<n> (default 32)   SPECS=<n> (MTP draft tokens, default 6)
-#                THINK=0 (disable the template's enable_thinking)
+# Env overrides: GPU=<n> (the <gpu> argument wins)  PORT=<n> (default 42070)
+#                MAXLEN=<n> (default 16:90112 8:74400 int8:16384)
+#                MAXSEQ=<n> (default 32, int8:8)   SPECS=<n> (MTP draft tokens, default 6)
+#                THINK=0|1 (template's enable_thinking; default 1, int8:0)
+#                UTIL_OVERRIDE=<0-1> (GPU memory fraction; e.g. 0.92 on 48G cards)
+#                MODEL_ROOT=<dir> VLLM_BIN=<dir> (default: AWS paths, else lab server)
+#                GEMMA4_MODEL=<folder> (default gemma-4-31B-it, int8:gemma-4-26B-A4B-it)
+#                SERVED_NAME=<name>
+#                EXTRA_ARGS="<vllm flags>" (e.g. --enforce-eager on the A6000 box,
+#                  where torch.compile fails: "auto_functionalized was not removed")
 #                FORCE=1 (skip the free-memory guard)
 #                WAIT=1 (poll until the memory is free, then start)
 #                DRYRUN=1 (print the command, exit)
 set -euo pipefail
 
-MODEL=/opt/dlami/nvme/sarbajit/local_models/gemma4/gemma-4-31B-it
-# MTP drafter: 4-layer, hidden 1024, ~0.9 GiB; predicts ahead and the 60-layer
-# target verifies the block in one forward (Gemma4Proposer in vLLM).
-DRAFT=/opt/dlami/nvme/sarbajit/local_models/gemma4/gemma-4-31B-it-assistant
-VLLM=/opt/dlami/nvme/sarbajit/miniconda3/bin/vllm
+# Paths default to the AWS box; on the lab server (no /opt/dlami) they fall
+# back to its copies. MODEL_ROOT= / VLLM_BIN= override either one.
+if [ -d /opt/dlami/nvme/sarbajit ]; then
+  MODEL_ROOT=${MODEL_ROOT:-/opt/dlami/nvme/sarbajit/local_models}
+  VLLM_BIN=${VLLM_BIN:-/opt/dlami/nvme/sarbajit/miniconda3/bin}
+else
+  MODEL_ROOT=${MODEL_ROOT:-/data/sarbajit/from_aws_server/local_models}
+  VLLM_BIN=${VLLM_BIN:-/data/sarbajit/envs/vllm030/bin}
+fi
+VLLM=$VLLM_BIN/vllm
 # flashinfer's JIT and torch.compile shell out to ninja; it lives here.
-export PATH="/opt/dlami/nvme/sarbajit/miniconda3/bin:$PATH"
+export PATH="$VLLM_BIN:$PATH"
 HOST=127.0.0.1
 PORT=${PORT:-42070}
 # MAXLEN defaults per mode (set in the mode table below). The 16-bit boot
@@ -38,15 +55,14 @@ PORT=${PORT:-42070}
 # Gemma-4 stores a fat sliding window per concurrent sequence (16 KV heads x
 # 256 head_dim over 1024 tokens per sliding layer), so a local agent's 1-4
 # concurrent sequences are fine but a large fan-out would thrash the pool.
-MAXSEQ=${MAXSEQ:-32}
+# MAXSEQ defaults per mode (32; int8 8).
 # Draft tokens per verify step; 6 matches the checkpoint's own
 # generation_config.json (num_assistant_tokens: 6). vLLM warns that >1
 # re-runs the same MTP layer per step (acceptance decays with depth) - set
 # SPECS=1 to disable multi-token drafting if throughput regresses.
 SPECS=${SPECS:-6}
 # Gemma 4's chat template keeps thinking OFF unless enable_thinking is set;
-# opencode declares reasoning:true, so turn it on by default.
-THINK=${THINK:-1}
+# opencode declares reasoning:true, so it is on by default (int8 mode: off).
 API_KEY=EMPTY
 
 STATE_DIR="$HOME/.local/state/gemma4"
@@ -54,7 +70,8 @@ PIDFILE="$STATE_DIR/server.pid"
 LOGFILE="$STATE_DIR/server.log"
 mkdir -p "$STATE_DIR"
 
-usage() { sed -n '2,20p' "$0"; exit 1; }
+# Print the header comment (everything above `set -euo pipefail`).
+usage() { sed -n '2,/^set -euo/p' "$0" | sed '$d'; exit 1; }
 
 alive() { [ -f "$PIDFILE" ] && kill -0 "$(cat "$PIDFILE")" 2>/dev/null; }
 
@@ -123,9 +140,16 @@ case "$cmd" in
     fi
     exit 0
     ;;
-  16|8) ;;
+  16|8|int8) ;;
   *) usage ;;
 esac
+
+# Optional 2nd argument: the GPU index (start-gemma4 int8 1). It wins over GPU=.
+GPU_ARG=${2:-}
+if [ -n "$GPU_ARG" ] && ! [[ "$GPU_ARG" =~ ^[0-9]+$ ]]; then
+  echo "bad GPU '$GPU_ARG': expected a GPU index, e.g. start-gemma4 $cmd 1"
+  exit 1
+fi
 
 if healthy && [ "${FORCE:-0}" != 1 ] && [ "${DRYRUN:-0}" != 1 ]; then
   echo "server already healthy on port $PORT; run 'start-gemma4 stop' first (or FORCE=1)"
@@ -150,8 +174,32 @@ case "$cmd" in
   16) GPU_DEFAULT=0; QUANT=();           KVFP8=(--kv-cache-dtype fp8);  ATTN=(--attention-backend TRITON_ATTN); UTIL=0.94; MAXLEN_DEFAULT=90112; NAME=gemma-4-31b-bf16 ;;
    8) GPU_DEFAULT=5; QUANT=(--quantization fp8); KVFP8=(); ATTN=();      UTIL=0.55; MAXLEN_DEFAULT=74400; NAME=gemma-4-31b-fp8 ;;
 esac
-GPU=${GPU:-$GPU_DEFAULT}
+MODEL_DEFAULT=gemma-4-31B-it; MAXSEQ_DEFAULT=32; THINK_DEFAULT=1
+# int8: for 48G A6000s (sm86, no fp8). vLLM 0.30's online int8 weight-only
+# mode compresses only MoE expert layers, so it suits the 26B-A4B (experts are
+# most of its ~49 GB; ~28 GiB loaded) but not the dense 31B (still ~62 GB, OOM).
+# bitsandbytes is not usable from vLLM 0.30. Booted fine on GPU 4 (2026-11-28)
+# and GPU 1 (2026-12-01): ~71k-token KV pool, ~300 tok/s with MTP SPECS=6.
+# The served name is what the claudish-to-english plugin requests.
+if [ "$cmd" = int8 ]; then
+  GPU_DEFAULT=4; QUANT=(--quantization int8_per_channel_weight_only); KVFP8=(); ATTN=()
+  UTIL=0.75; MAXLEN_DEFAULT=16384; NAME=gemma-4-26b-int8
+  MODEL_DEFAULT=gemma-4-26B-A4B-it; MAXSEQ_DEFAULT=8; THINK_DEFAULT=0
+fi
+GPU=${GPU_ARG:-${GPU:-$GPU_DEFAULT}}
 MAXLEN=${MAXLEN:-$MAXLEN_DEFAULT}
+MAXSEQ=${MAXSEQ:-$MAXSEQ_DEFAULT}
+THINK=${THINK:-$THINK_DEFAULT}
+# GEMMA4_MODEL= picks another folder under gemma4/ (e.g. gemma-4-26B-A4B-it);
+# its drafter is the matching "<name>-assistant" folder.
+GEMMA4_MODEL=${GEMMA4_MODEL:-$MODEL_DEFAULT}
+MODEL=$MODEL_ROOT/gemma4/$GEMMA4_MODEL
+# MTP drafter: 4-layer, hidden 1024, ~0.9 GiB; predicts ahead and the 60-layer
+# target verifies the block in one forward (Gemma4Proposer in vLLM).
+DRAFT=$MODEL_ROOT/gemma4/$GEMMA4_MODEL-assistant
+# Mode utils were sized for 80G H100s; 48G cards need UTIL= set higher.
+UTIL=${UTIL_OVERRIDE:-$UTIL}
+NAME=${SERVED_NAME:-$NAME}
 
 if alive && [ "${FORCE:-0}" != 1 ] && [ "${DRYRUN:-0}" != 1 ]; then
   echo "a server process is already recorded (pid $(cat "$PIDFILE")); run 'start-gemma4 stop'"
@@ -172,7 +220,7 @@ if [ "$free" -lt "$need" ]; then
     done
   elif [ "${FORCE:-0}" != 1 ] && [ "${DRYRUN:-0}" != 1 ]; then
     echo "REFUSED: GPU $GPU has ${free}MiB free but util $UTIL requires ${need}MiB."
-    echo "Use another GPU (GPU=<n> start-gemma4 $cmd), free the job holding it, WAIT=1, or FORCE=1."
+    echo "Use another GPU (start-gemma4 $cmd <gpu>), free the job holding it, WAIT=1, or FORCE=1."
     exit 1
   fi
 fi
@@ -206,6 +254,9 @@ ARGS=(
   --reasoning-parser gemma4
   --default-chat-template-kwargs "$TEMPLATE_KWARGS"
 )
+# EXTRA_ARGS="--enforce-eager ..." appends raw vLLM flags (word-split).
+# shellcheck disable=SC2206
+[ -n "${EXTRA_ARGS:-}" ] && ARGS+=(${EXTRA_ARGS})
 
 if [ "${DRYRUN:-0}" = 1 ]; then
   echo "DRYRUN (not launching):"

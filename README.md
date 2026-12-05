@@ -8,7 +8,8 @@ web searches do, see section 6). Three agents:
 |---|---|---|---|---|
 | **Qwen3.8-27B** | bf16 / fp8 / mxfp4 | 42069 | `sqwen <16\|8\|4>` | `bin/start-qwen38` |
 | **Qwen3.8-27B-Fable-Distill** | bf16 / fp8 / mxfp4 | 42071 | `sqwend <16\|8\|4>` | `bin/start-qwen38-distill` |
-| **Gemma-4-31B-it** | bf16+fp8-KV / fp8 | 42070 | `sgemma <16\|8>` | `bin/start-gemma4` |
+| **Gemma-4-31B-it** | bf16+fp8-KV / fp8 | 42070 | `sgemma31b <16\|8>` | `bin/start-gemma4` |
+| **Gemma-4-26B-A4B-it** (48 GB A6000s) | int8 experts | 42070 | `sgemma26b 8 [gpu]` | `bin/start-gemma4` |
 
 Both are drafted with multi-token prediction where available (Gemma uses its
 MTP `...-assistant` checkpoint, `SPECS=6`), serve OpenAI-compatible
@@ -25,7 +26,7 @@ opencode_local_agents/
 ├── bin/start-qwen38              ->  ~/.local/bin/start-qwen38          (chmod +x, §1)
 ├── bin/start-qwen38-distill      ->  ~/.local/bin/start-qwen38-distill  (chmod +x, §1)
 ├── bin/start-gemma4              ->  ~/.local/bin/start-gemma4          (chmod +x, §1)
-├── shell/aliases.sh              ->  append to ~/.bashrc  (sqwen/sqwend/sgemma,
+├── shell/aliases.sh              ->  append to ~/.bashrc  (sqwen/sqwend/sgemma31b/sgemma26b,
 │                                                           OPENCODE_ENABLE_EXA, §2)
 ├── opencode/
 │   ├── config.jsonc              ->  merge into ~/.c/oc/opencode.jsonc  (§3)
@@ -148,7 +149,7 @@ GPU, where fp8 keeps MAXLEN 74400.
 
 ### 2. `shell/aliases.sh` — bashrc shortcuts
 
-`sqwen` / `sqwend` / `sgemma` are thin wrappers that forward `<mode> [gpu]` and the
+`sqwen` / `sqwend` / `sgemma31b` / `sgemma26b` are thin wrappers that forward `<mode> [gpu]` and the
 env passthrough to the launchers. Append to `~/.bashrc`, then
 `source ~/.bashrc`. They're functions, so they only exist in interactive
 shells that have read bashrc — scripts should call `start-qwen38` /
@@ -361,9 +362,10 @@ tokens over the built-in prompt (~1,830) and `websearch` added ~470.
 ```bash
 sqwen 16            # qwen bf16   on GPU0
 sqwend 8 2          # qwen fable-distill fp8 on GPU2
-sgemma 16           # gemma bf16 + fp8 KV + TRITON_ATTN + MTP on GPU0
-sgemma status
-sgemma stop
+sgemma31b 16           # gemma bf16 + fp8 KV + TRITON_ATTN + MTP on GPU0
+sgemma26b 8 1       # gemma 26B-A4B int8 + MTP on GPU1 (anviksha A6000s; = start-gemma4 int8 1)
+sgemma31b status
+sgemma31b stop
 
 # one-shot / scripted:
 opencode run -m gemma-local/gemma-4-31b-bf16 "hello"
