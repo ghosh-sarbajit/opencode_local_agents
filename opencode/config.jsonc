@@ -9,6 +9,10 @@
   //   qwen mxfp4  MAXLEN  98304 -> context  90112 (compacts at  58112)
   //   gemma bf16  MAXLEN  90112 -> context  81920 (compacts at  49920)
   //   fp8 modes   MAXLEN  74400 -> context  65536 (compacts at  33536)
+  //   gemma int8  MAXLEN 262144 -> context 253952 (compacts at 221952);
+  //     thinking is off there (THINK=0), hence reasoning:false.
+  // gemma-local: 31B (sgemma31b) and 26B (sgemma26b) share port 42070, so
+  // only the model whose server is running answers.
 "compaction": { "auto": true, "prune": true },
   "provider": {
     "qwen-local": {
@@ -87,7 +91,7 @@
     },
     "gemma-local": {
       "npm": "@ai-sdk/openai-compatible",
-      "name": "Gemma-4-31B (local vLLM)",
+      "name": "Gemma-4 31B / 26B (local vLLM)",
       "options": {
         "baseURL": "http://127.0.0.1:42070/v1",
         "apiKey": "EMPTY"
@@ -109,6 +113,14 @@
           "reasoning": true,
           "interleaved": "reasoning",
           "limit": { "context": 65536, "output": 32768 },
+          "cost": { "input": 0, "output": 0 }
+        },
+        "gemma-4-26b-int8": {
+          "name": "Gemma-4-26B-A4B int8 (local, sgemma26b)",
+          "tool_call": true,
+          "attachment": true,
+          "reasoning": false,
+          "limit": { "context": 253952, "output": 32768 },
           "cost": { "input": 0, "output": 0 }
         }
       }

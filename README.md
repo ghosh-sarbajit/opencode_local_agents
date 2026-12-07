@@ -168,7 +168,7 @@ Merge (don't blind-copy unless this is a fresh config) into
   opencode default (`false`); it keeps compaction from ballooning.
 - `provider.qwen-local` — 3 models on `127.0.0.1:42069`
 - `provider.qwen-distill-local` — 3 models on `127.0.0.1:42071`
-- `provider.gemma-local` — 2 models on `127.0.0.1:42070`
+- `provider.gemma-local` — 3 models on `127.0.0.1:42070` (31B bf16/fp8 via `sgemma31b`, 26B int8 via `sgemma26b`; one server at a time)
 
 Each model's `limit.context` is its launcher's `MAXLEN - 8192` (output
 stays 32768). opencode's send wall sits at `MAXLEN - 32000` prompt tokens,
@@ -181,6 +181,7 @@ compaction fires at `context - 32000`, and the compaction call itself
 | qwen / qwen-distill 4 | 98304 | 90112 | 58112 | KV pool is 103,865 tokens at util 0.35 |
 | gemma 16 | 90112 | 81920 | 49920 | KV pool is 92,401 tokens (fp8 KV, util 0.94) |
 | all 8 (fp8) | 74400 | 65536 | 33536 | not measured yet; old budget |
+| gemma int8 (26B) | 262144 | 253952 | 221952 | native max; KV pool is 507,118 tokens at util 0.95 on one 48 GB A6000 |
 
 The pools are the "GPU KV cache size" lines from each server's boot log.
 

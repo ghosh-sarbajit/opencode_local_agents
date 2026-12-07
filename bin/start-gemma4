@@ -10,15 +10,15 @@
 #                                 mandatory - see the backend history below)
 #   start-gemma4 8             8-bit  (fp8)      GPU5, util 0.55
 #                                (needs fp8 hardware: H100/L40S, not A6000)
-#   start-gemma4 int8          Gemma-4-26B-A4B-it, int8 experts, GPU4, util 0.75,
-#                                16384 ctx, 8 seqs, thinking off, served as
+#   start-gemma4 int8          Gemma-4-26B-A4B-it, int8 experts, GPU4, util 0.95,
+#                                262144 ctx (native max), 8 seqs, thinking off, served as
 #                                gemma-4-26b-int8 (~28 GiB; the A6000 setup)
 #   start-gemma4 <mode> <gpu>  same, on that GPU (e.g. start-gemma4 int8 1)
 #   start-gemma4 stop          stop the running server
 #   start-gemma4 status        show state
 #
 # Env overrides: GPU=<n> (the <gpu> argument wins)  PORT=<n> (default 42070)
-#                MAXLEN=<n> (default 16:90112 8:74400 int8:16384)
+#                MAXLEN=<n> (default 16:90112 8:74400 int8:262144)
 #                MAXSEQ=<n> (default 32, int8:8)   SPECS=<n> (MTP draft tokens, default 6)
 #                THINK=0|1 (template's enable_thinking; default 1, int8:0)
 #                UTIL_OVERRIDE=<0-1> (GPU memory fraction; e.g. 0.92 on 48G cards)
@@ -179,11 +179,15 @@ MODEL_DEFAULT=gemma-4-31B-it; MAXSEQ_DEFAULT=32; THINK_DEFAULT=1
 # mode compresses only MoE expert layers, so it suits the 26B-A4B (experts are
 # most of its ~49 GB; ~28 GiB loaded) but not the dense 31B (still ~62 GB, OOM).
 # bitsandbytes is not usable from vLLM 0.30. Booted fine on GPU 4 (2026-11-28)
-# and GPU 1 (2026-12-01): ~71k-token KV pool, ~300 tok/s with MTP SPECS=6.
+# and GPU 1 (2026-12-01): ~300 tok/s with MTP SPECS=6. Weights take 28.15
+# GiB; at util 0.95 on an A6000 the boot reports "GPU KV cache size: 507,118
+# tokens" at MAXLEN 262144 (1.93x concurrency): 25 of 30 layers are sliding
+# (1024 tokens), so long context is cheap. A 240,026-token prompt took 279 s
+# (2026-12-07). bf16 KV only: vLLM refuses fp8 KV below SM89.
 # The served name is what the claudish-to-english plugin requests.
 if [ "$cmd" = int8 ]; then
   GPU_DEFAULT=4; QUANT=(--quantization int8_per_channel_weight_only); KVFP8=(); ATTN=()
-  UTIL=0.75; MAXLEN_DEFAULT=16384; NAME=gemma-4-26b-int8
+  UTIL=0.95; MAXLEN_DEFAULT=262144; NAME=gemma-4-26b-int8
   MODEL_DEFAULT=gemma-4-26B-A4B-it; MAXSEQ_DEFAULT=8; THINK_DEFAULT=0
 fi
 GPU=${GPU_ARG:-${GPU:-$GPU_DEFAULT}}
