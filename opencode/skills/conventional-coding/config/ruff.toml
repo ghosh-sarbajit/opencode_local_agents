@@ -1,0 +1,26 @@
+# Fallback used only when the project has no Ruff configuration.
+line-length = 79
+
+[lint]
+select = [
+    "E", "W",   # pycodestyle (PEP 8)
+    "F",        # pyflakes
+    "I",        # import order
+    "N",        # naming
+    "D",        # pydocstyle (PEP 257)
+    "D417",     # undocumented parameters; off in the numpy convention
+    "ANN",      # missing type hints
+    "B",        # likely bugs
+    "ERA",      # commented-out code
+]
+# Capital names such as X and W follow mathematical notation.
+ignore = ["N803", "N806"]
+
+[lint.pydocstyle]
+convention = "numpy"
+
+[lint.pycodestyle]
+max-doc-length = 72
+
+[lint.per-file-ignores]
+"**/test_*.py" = ["D"]
